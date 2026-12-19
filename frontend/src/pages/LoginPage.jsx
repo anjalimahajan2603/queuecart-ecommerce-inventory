@@ -33,11 +33,14 @@ export default function LoginPage() {
     <div className="auth-page">
       <form className="auth-card" onSubmit={handleSubmit}>
         <div className="brand brand-lg">
-          <span className="brand-mark">EF</span>
-          EventFlow
+          <span className="brand-mark">QC</span>
+          QueueCart
         </div>
         <h1>Welcome back</h1>
-        <p className="muted">Sign in to shop and follow your orders through the event pipeline.</p>
+        <p className="muted">
+          Sign in to shop a Redis-cached catalogue, follow Kafka-driven stock updates and watch
+          low-inventory alerts as orders move through the pipeline.
+        </p>
 
         {error && <div className="alert alert-error">{error}</div>}
 
@@ -69,7 +72,7 @@ export default function LoginPage() {
         </button>
 
         <p className="muted auth-switch">
-          New to EventFlow? <Link to="/register">Create an account</Link>
+          New to QueueCart? <Link to="/register">Create an account</Link>
         </p>
       </form>
     </div>

@@ -36,12 +36,13 @@ export default function RegisterPage() {
     <div className="auth-page">
       <form className="auth-card" onSubmit={handleSubmit}>
         <div className="brand brand-lg">
-          <span className="brand-mark">EF</span>
-          EventFlow
+          <span className="brand-mark">QC</span>
+          QueueCart
         </div>
         <h1>Create your account</h1>
         <p className="muted">
-          Browse the catalogue, place orders and watch inventory and payment events resolve in real time.
+          Browse the catalogue, place orders and watch asynchronous inventory updates, Redis-cached
+          product lookups and low-inventory alerts resolve in real time.
         </p>
 
         {error && <div className="alert alert-error">{error}</div>}

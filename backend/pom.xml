@@ -11,11 +11,11 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.eventflow</groupId>
-    <artifactId>eventflow-backend</artifactId>
+    <groupId>com.queuecart</groupId>
+    <artifactId>queuecart-backend</artifactId>
     <version>0.1.0</version>
-    <name>eventflow-backend</name>
-    <description>EventFlow - event-driven e-commerce and inventory platform</description>
+    <name>queuecart-backend</name>
+    <description>QueueCart - event-driven e-commerce and inventory platform</description>
 
     <properties>
         <java.version>21</java.version>

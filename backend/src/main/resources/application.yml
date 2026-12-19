@@ -3,10 +3,10 @@ server:
 
 spring:
   application:
-    name: eventflow-ecommerce-inventory
+    name: queuecart-ecommerce-inventory
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/eventflow}
-    username: ${SPRING_DATASOURCE_USERNAME:eventflow}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/queuecart}
+    username: ${SPRING_DATASOURCE_USERNAME:queuecart}
     password: ${SPRING_DATASOURCE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
   jpa:
@@ -64,7 +64,7 @@ app:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   admin:
-    email: ${ADMIN_EMAIL:admin@eventflow.dev}
+    email: ${ADMIN_EMAIL:admin@queuecart.dev}
     password: ${ADMIN_PASSWORD:}
   kafka:
     topic-partitions: ${KAFKA_TOPIC_PARTITIONS:3}
@@ -79,5 +79,5 @@ app:
 
 logging:
   level:
-    com.eventflow: INFO
+    com.queuecart: INFO
     org.springframework.kafka: WARN

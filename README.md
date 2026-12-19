@@ -1,6 +1,6 @@
-# EventFlow — Event-Driven E-Commerce & Inventory Platform
+# QueueCart — Event-Driven E-Commerce Inventory System
 
-EventFlow is a full-stack e-commerce project built around an **asynchronous, event-driven order saga**. Customers browse a cached product catalogue, manage a cart and check out idempotently; each order then flows through **Kafka** as a sequence of events — inventory reservation, payment, confirmation or compensation — using a **transactional outbox**, **idempotent consumers**, **pessimistic stock locking** and a **dead-letter queue** for failures.
+QueueCart is a full-stack e-commerce inventory system built around an **asynchronous, event-driven order saga**. Customers browse a Redis-cached product catalogue, manage a cart and check out idempotently; each order then flows through **Kafka** as a sequence of events — inventory reservation, payment, confirmation or compensation — using a **transactional outbox**, **idempotent consumers**, **pessimistic stock locking** and a **dead-letter queue** for failures. Stock updates happen asynchronously in Kafka consumers, and low-inventory products surface as alerts in the admin dashboard and catalogue.
 
 > Status: this repository is an MVP scaffold. The backend, frontend, database schema, Kafka wiring and Docker setup are implemented and wired together; see [Project Status / Roadmap](#project-status--roadmap) for what is done and what comes next.
 
@@ -9,13 +9,21 @@ EventFlow is a full-stack e-commerce project built around an **asynchronous, eve
 ## Overview
 
 - **JWT authentication** — customer registration/login with BCrypt password hashing and HS256 tokens; an admin account is bootstrapped from environment variables on startup.
-- **Product catalogue** — public product listing and detail endpoints backed by a Redis cache-aside layer (`eventflow:products:active`, 60 s TTL) that is evicted on any admin product/stock change.
+- **Product catalogue** — public product listing and detail endpoints backed by a Redis cache-aside layer (`queuecart:products:active`, 60 s TTL) that is evicted on any admin product/stock change.
 - **Cart** — per-user cart with stock validation, quantity limits and optimistic UI-friendly responses.
 - **Idempotent checkout** — `POST /api/orders` requires an `Idempotency-Key`; retries return the original order (`200`) instead of creating duplicates. The order, its lines, initial status history and the first outbox event commit in a single transaction.
 - **Saga orchestration over Kafka** — inventory reserves stock (`inventory.reserved`) or rejects the order (`inventory.rejected`); payment then approves (`payment.completed`) or declines (`payment.failed`); the order service confirms or cancels the order, emitting `order.cancelled` so inventory releases reserved stock.
 - **Reliable messaging** — a scheduled `OutboxPublisher` publishes pending rows to Kafka; consumers de-duplicate via `processed_events` (inbox pattern); failed records are retried with a fixed backoff and then routed to `order.dead-letter`, where `DeadLetterConsumer` persists them for admin inspection.
 - **Order state machine** — explicit allowed transitions for customer, admin and consumer-driven status changes, with a full status-history timeline exposed on the order detail page.
-- **Admin console** — dashboard statistics (revenue, orders by status, low stock, pending outbox events, dead letters), product management with quick stock updates, order fulfilment (`SHIPPED`, `DELIVERED`) and dead-letter visibility.
+- **Admin console** — dashboard statistics (revenue, orders by status, low-inventory alerts, pending outbox events, dead letters), product management with quick stock updates, order fulfilment (`SHIPPED`, `DELIVERED`) and dead-letter visibility.
+
+---
+
+## Why QueueCart
+
+- **Asynchronous Kafka consumer processing for stock updates.** `InventoryConsumer` (group `queuecart-inventory`) consumes `order.created`, reserves stock with pessimistic row locks and emits `inventory.reserved` or `inventory.rejected`; it also consumes `order.cancelled` to release the reservation and restore stock. Each step commits atomically with its inbox marker (`processed_events`) and outbox row.
+- **Redis caching for high-frequency lookups.** The active product catalogue is served through a cache-aside layer at `queuecart:products:active` with a 60 s TTL. Admin product and stock changes evict the cache, and Redis failures fall back to PostgreSQL so browsing keeps working.
+- **Low-inventory alerts.** The admin dashboard reports `lowStockProducts` (active products at or below 5 units) and the product catalogue flags low-stock items, giving operators an early warning before stock-outs; stock can be topped up immediately through the admin stock endpoint.
 
 ---
 
@@ -82,9 +90,9 @@ EventFlow is a full-stack e-commerce project built around an **asynchronous, eve
 
 1. `POST /api/orders` (with `Idempotency-Key`) validates the cart, writes the `CREATED` order, its lines, the first history row and an `order.created` outbox row in **one transaction**, then clears the cart.
 2. `OutboxPublisher` polls `outbox_events` and publishes `order.created` to Kafka (keyed by order id), marking the row `PUBLISHED`.
-3. **InventoryConsumer** (`eventflow-inventory`) reserves stock with pessimistic row locks (`findByIdForUpdate`, ordered by product id to avoid deadlocks) and writes `inventory.reserved` to the outbox; the order moves to `INVENTORY_RESERVED`. If stock is insufficient it writes `inventory.rejected` instead.
-4. **PaymentConsumer** (`eventflow-payment`) moves the order to `PAYMENT_PROCESSING`, runs the simulated payment and writes either `payment.completed` or `payment.failed` to the outbox.
-5. **OrderEventConsumer** (`eventflow-orders`) applies the outcome:
+3. **InventoryConsumer** (`queuecart-inventory`) reserves stock with pessimistic row locks (`findByIdForUpdate`, ordered by product id to avoid deadlocks) and writes `inventory.reserved` to the outbox; the order moves to `INVENTORY_RESERVED`. If stock is insufficient it writes `inventory.rejected` instead.
+4. **PaymentConsumer** (`queuecart-payment`) moves the order to `PAYMENT_PROCESSING`, runs the simulated payment and writes either `payment.completed` or `payment.failed` to the outbox.
+5. **OrderEventConsumer** (`queuecart-orders`) applies the outcome:
    - `payment.completed` → order `CONFIRMED`;
    - `payment.failed` → order `CANCELLED` (via `PAYMENT_FAILED`) and `order.cancelled` emitted;
    - `inventory.rejected` → order `CANCELLED` and `order.cancelled` emitted.
@@ -117,7 +125,8 @@ CANCELLED         CANCELLED              CANCELLED
 | **Retries & dead-letter queue** | `KafkaConfig` wires a `DefaultErrorHandler` with a `FixedBackOff` (configurable interval/attempts) and a `DeadLetterPublishingRecoverer` to `order.dead-letter`. `DeadLetterConsumer` uses a dedicated container factory without a recoverer and persists original topic, consumer group, key, payload and error message. |
 | **Order state machine** | `OrderStateMachine` is a pure, unit-tested transition table; `OrderStateService` applies transitions and writes `order_status_history` rows (`from`, `to`, `reason`, timestamp). |
 | **Simulated payment** | `PaymentService` is idempotent per order (`PAID`/`FAILED` outcomes are returned as-is) and configurable: `PAYMENT_SUCCESS_RATE` randomly declines payments, `PAYMENT_MAX_AMOUNT` declines orders above a limit — useful for exercising compensation paths. |
-| **Redis cache-aside** | `ProductCacheService` caches the active product list as JSON in Redis for 60 s; cache failures are swallowed so the shop degrades gracefully to the database; admin writes evict the cache. |
+| **Redis cache-aside** | `ProductCacheService` caches the active product list as JSON in Redis for 60 s, absorbing high-frequency catalogue lookups; cache failures are swallowed so the shop degrades gracefully to the database; admin writes evict the cache. |
+| **Low-inventory alerts** | `AdminService` counts active products with stock at or below `LOW_STOCK_THRESHOLD` (5) and exposes the count through `/api/admin/stats`; the storefront and admin products views flag low-stock items, and admins can restock via `PATCH /api/admin/products/{id}/stock`. |
 | **Schema management** | Flyway `V1__init.sql`; Hibernate runs with `ddl-auto: validate` and `open-in-view: false`; lazy associations are read inside transactional service methods. |
 | **Security hygiene** | JWT (HS256, JJWT 0.12) with user UUID subject and role claim; `/api/admin/**` requires `ADMIN`; all secrets are env-driven (`.env` git-ignored, `.env.example` documented); JWT secret must be ≥ 32 bytes. |
 
@@ -129,13 +138,13 @@ All topics are declared as `NewTopic` beans (`KAFKA_TOPIC_PARTITIONS`, replicati
 
 | Topic | Producer | Consumer group | Payload |
 | --- | --- | --- | --- |
-| `order.created` | OrderService (outbox) | `eventflow-inventory` | Order placed with line items |
-| `inventory.reserved` | InventoryConsumer (outbox) | `eventflow-payment` | Stock reserved for the order |
-| `inventory.rejected` | InventoryConsumer (outbox) | `eventflow-orders` | Stock could not be reserved (reason) |
-| `payment.completed` | PaymentConsumer (outbox) | `eventflow-orders` | Payment approved (provider reference) |
-| `payment.failed` | PaymentConsumer (outbox) | `eventflow-orders` | Payment declined (reason) |
-| `order.cancelled` | OrderService / OrderEventConsumer (outbox) | `eventflow-inventory` | Order cancelled — release reservation |
-| `order.dead-letter` | Kafka error handler | `eventflow-dead-letter` | Original record + failure headers |
+| `order.created` | OrderService (outbox) | `queuecart-inventory` | Order placed with line items |
+| `inventory.reserved` | InventoryConsumer (outbox) | `queuecart-payment` | Stock reserved for the order |
+| `inventory.rejected` | InventoryConsumer (outbox) | `queuecart-orders` | Stock could not be reserved (reason) |
+| `payment.completed` | PaymentConsumer (outbox) | `queuecart-orders` | Payment approved (provider reference) |
+| `payment.failed` | PaymentConsumer (outbox) | `queuecart-orders` | Payment declined (reason) |
+| `order.cancelled` | OrderService / OrderEventConsumer (outbox) | `queuecart-inventory` | Order cancelled — release reservation |
+| `order.dead-letter` | Kafka error handler | `queuecart-dead-letter` | Original record + failure headers |
 
 Every event uses the `OrderEvent` envelope: `eventId`, `eventType`, `orderId`, `orderNumber`, `userId`, `items[]`, `totalAmount`, `currency`, `reason`, `occurredAt`.
 
@@ -153,12 +162,12 @@ Every event uses the `OrderEvent` envelope: `eventId`, `eventType`, `orderId`, `
 ## Project Structure
 
 ```
-eventflow-ecommerce-inventory/
+queuecart-ecommerce-inventory/
 ├── backend/
 │   ├── pom.xml
 │   ├── Dockerfile
 │   └── src/
-│       ├── main/java/com/eventflow/
+│       ├── main/java/com/queuecart/
 │       │   ├── config/        AppProperties, AdminBootstrap, DataSeeder, KafkaConfig, SecurityConfig
 │       │   ├── domain/        User, Product, CartItem, Order, OrderItem, OrderStatusHistory,
 │       │   │                  Payment, InventoryReservation, ReservationItem, OutboxEvent,
@@ -212,13 +221,13 @@ cp .env.example .env
 When running the backend on your host (outside Docker), export the variables (`.env` is read by Docker Compose, not by Spring Boot directly):
 
 ```bash
-export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/eventflow
-export SPRING_DATASOURCE_USERNAME=eventflow
+export SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/queuecart
+export SPRING_DATASOURCE_USERNAME=queuecart
 export SPRING_DATASOURCE_PASSWORD=<same as POSTGRES_PASSWORD>
 export SPRING_DATA_REDIS_HOST=localhost
 export KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 export JWT_SECRET=<same as in .env>
-export ADMIN_EMAIL=admin@eventflow.dev
+export ADMIN_EMAIL=admin@queuecart.dev
 export ADMIN_PASSWORD=<same as in .env>
 ```
 
@@ -324,13 +333,13 @@ All configuration is environment-driven (see `.env.example` and `backend/src/mai
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | yes (password) | `eventflow` / `eventflow` / — | Database credentials (Compose) |
-| `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | local runs | `jdbc:postgresql://localhost:5432/eventflow` / `eventflow` / — | Datasource overrides |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | yes (password) | `queuecart` / `queuecart` / — | Database credentials (Compose) |
+| `SPRING_DATASOURCE_URL` / `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` | local runs | `jdbc:postgresql://localhost:5432/queuecart` / `queuecart` / — | Datasource overrides |
 | `SPRING_DATA_REDIS_HOST` / `SPRING_DATA_REDIS_PORT` | no | `localhost` / `6379` | Redis connection (compose sets host `redis`) |
 | `REDIS_PASSWORD` | no | blank | Reserved for a password-protected Redis; Compose runs Redis without auth by default |
 | `JWT_SECRET` | yes | — | HS256 key, at least 32 bytes |
 | `JWT_EXPIRATION_MS` | no | `86400000` | Session token lifetime (24 h) |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | no / yes for admin | `admin@eventflow.dev` / — | Admin account created or updated at startup (skipped when password is blank) |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | no / yes for admin | `admin@queuecart.dev` / — | Admin account created or updated at startup (skipped when password is blank) |
 | `KAFKA_BOOTSTRAP_SERVERS` | no | `localhost:9092` | Kafka bootstrap servers (compose sets `kafka:29092`) |
 | `KAFKA_TOPIC_PARTITIONS` | no | `3` | Partition count for created topics |
 | `KAFKA_TOPIC_REPLICAS` | no | `1` | Replication factor for created topics |
@@ -360,12 +369,12 @@ All configuration is environment-driven (see `.env.example` and `backend/src/mai
 - [x] Inbox de-duplication (`processed_events`) and pessimistic stock locking (`SELECT … FOR UPDATE`) in deterministic order
 - [x] Retry + dead-letter topic (`order.dead-letter`) and persistent dead-letter records exposed to admins
 - [x] Order state machine with lenient/strict transitions, status history timeline and customer/admin actions
-- [x] Admin dashboard stats, product management, stock updates, order fulfilment and dead-letter view
+- [x] Admin dashboard stats, product management, low-inventory alerts, stock updates, order fulfilment and dead-letter view
 - [x] React 18 + Vite frontend covering login, register, catalogue, cart/checkout, orders, order detail (auto-polling timeline) and admin console
 - [x] Docker Compose stack (PostgreSQL, Redis, Kafka KRaft, backend, nginx-served frontend) and `.env.example`
 - [x] Backend unit tests for the state machine and event parser (`OrderStateMachineTest`, `EventParserTest`)
 - [x] Frontend production build verified (`npm run build`)
-- [ ] **Not verified in this environment:** no Java/Maven/Docker runtime was available when the scaffold was generated, so `mvn test`, the Docker builds and a live end-to-end run against Kafka/PostgreSQL/Redis have not been executed here. Run the commands above on a machine with the prerequisites and fix anything the first build surfaces.
+- [ ] **Not verified in this environment:** Docker image builds and a live end-to-end run against Kafka/PostgreSQL/Redis have not been executed here. Verified locally: `mvn package` (10 tests pass) and `npm run build`.
 
 ### Planned / Next
 

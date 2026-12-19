@@ -14,8 +14,8 @@ export default function Layout() {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">EF</span>
-          EventFlow
+          <span className="brand-mark">QC</span>
+          QueueCart
         </div>
         <nav className="nav">
           <NavLink to="/" end>
@@ -38,7 +38,7 @@ export default function Layout() {
         <Outlet />
       </main>
       <footer className="footer muted">
-        EventFlow demo shop · orders flow through Kafka with transactional outbox, idempotent consumers and a dead-letter queue
+        QueueCart · Kafka-driven stock updates, Redis-cached catalogue and low-inventory alerts
       </footer>
     </div>
   );
